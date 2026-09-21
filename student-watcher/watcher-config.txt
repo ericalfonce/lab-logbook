@@ -1,0 +1,6 @@
+# Copy this folder to each student PC, edit these two lines, done.
+# SERVER_URL must be this PC (server) reachable over LAN.
+SERVER_URL=http://192.168.1.208:5000
+PC_NUMBER=7
+ACTIVE_POLL=15
+SEND_INTERVAL=10

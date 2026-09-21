@@ -11,13 +11,11 @@
         <a href="{{ url_for('index') }}" class="navbar-brand">Lab Logbook</a>
         <div class="navbar-links">
             <a href="{{ url_for('index') }}">Check In/Out</a>
-            <a href="{{ url_for('history') }}">History</a>
-            <a href="{{ url_for('reports') }}">Reports</a>
             {% if session.get('admin_logged_in') %}
+                <a href="{{ url_for('history') }}">History</a>
+                <a href="{{ url_for('reports') }}">Reports</a>
                 <a href="{{ url_for('admin') }}">Admin</a>
                 <a href="{{ url_for('admin_logout') }}">Logout</a>
-            {% else %}
-                <a href="{{ url_for('admin_login') }}">Admin</a>
             {% endif %}
         </div>
     </nav>

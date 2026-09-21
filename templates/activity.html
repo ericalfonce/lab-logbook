@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Activity - Lab Logbook{% endblock %}
+{% block content %}
+<div class="card">
+    <div class="card-header">Session Activity (PC + Browser)</div>
+    <p style="color:var(--text-muted);margin-bottom:12px">Only recorded while a student is checked in. Watcher posts active app, window title, URL and search query.</p>
+    <form method="GET" action="{{ url_for('admin_activity') }}">
+        <div class="filter-bar">
+            <div class="form-group">
+                <label>Session ID</label>
+                <input type="text" name="session_id" class="form-control" value="{{ session_filter }}" placeholder="e.g. 12">
+            </div>
+            <div class="form-group">
+                <label>PC Number</label>
+                <input type="text" name="pc" class="form-control" value="{{ pc_filter }}" placeholder="e.g. 7">
+            </div>
+            <div class="form-group">
+                <label>Search</label>
+                <input type="text" name="search" class="form-control" value="{{ search }}" placeholder="name, title, url...">
+            </div>
+            <div class="form-group">
+                <button type="submit" class="btn btn-primary btn-sm">Filter</button>
+                <a href="{{ url_for('admin_activity') }}" class="btn btn-outline btn-sm">Clear</a>
+            </div>
+        </div>
+    </form>
+    <div class="table-wrapper">
+        <table>
+            <thead>
+                <tr><th>Time</th><th>PC</th><th>User</th><th>App</th><th>Window / Search</th><th>URL</th></tr>
+            </thead>
+            <tbody>
+                {% for r in rows %}
+                <tr>
+                    <td>{{ r.created_at[:19].replace('T', ' ') }}</td>
+                    <td>PC {{ r.pc_number }}</td>
+                    <td>{{ r.user_name or '' }} (#{{ r.session_id }})</td>
+                    <td>{{ r.app_name or '' }}</td>
+                    <td>
+                        {% if r.search_query %}<strong>Search: {{ r.search_query }}</strong><br>{% endif %}
+                        {{ r.window_title or '' }}
+                    </td>
+                    <td style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{ r.url or '' }}">{{ r.url or '' }}</td>
+                </tr>
+                {% endfor %}
+                {% if not rows %}
+                <tr><td colspan="6" class="empty-state">No activity yet. Check in on a PC with the watcher running.</td></tr>
+                {% endif %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

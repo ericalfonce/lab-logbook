@@ -66,6 +66,21 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_sessions_computer ON sessions(computer_id);
         CREATE INDEX IF NOT EXISTS idx_sessions_checkin ON sessions(check_in_time);
         CREATE INDEX IF NOT EXISTS idx_sessions_checkout ON sessions(check_out_time);
+        CREATE TABLE IF NOT EXISTS activity (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER,
+            pc_number INTEGER NOT NULL,
+            user_name TEXT,
+            app_name TEXT,
+            window_title TEXT,
+            url TEXT,
+            search_query TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (session_id) REFERENCES sessions(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_activity_session ON activity(session_id);
+        CREATE INDEX IF NOT EXISTS idx_activity_pc ON activity(pc_number);
+        CREATE INDEX IF NOT EXISTS idx_activity_time ON activity(created_at);
     """)
     count = db.execute("SELECT COUNT(*) FROM computers").fetchone()[0]
     if count == 0:
@@ -236,6 +251,7 @@ def auto_logout():
 
 
 @app.route("/history")
+@admin_required
 def history():
     db = get_db()
     date_from = request.args.get("date_from", "")
@@ -282,6 +298,7 @@ def history():
 
 
 @app.route("/reports")
+@admin_required
 def reports():
     db = get_db()
     period = request.args.get("period", "daily")
@@ -353,6 +370,7 @@ def reports():
 
 
 @app.route("/export/excel")
+@admin_required
 def export_excel():
     db = get_db()
     date_from = request.args.get("date_from", "2000-01-01")
@@ -392,6 +410,7 @@ def export_excel():
 
 
 @app.route("/export/pdf")
+@admin_required
 def export_pdf():
     db = get_db()
     date_from = request.args.get("date_from", "2000-01-01")
@@ -443,6 +462,127 @@ def export_pdf():
 
     doc.build(elements)
     return send_file(filepath, as_attachment=True, download_name="lab_usage.pdf")
+
+
+def extract_search_query(url):
+    """Extract search terms from Google/Bing/YouTube/DuckDuckGo/Yahoo URLs."""
+    if not url:
+        return None
+    try:
+        from urllib.parse import urlparse, parse_qs
+        p = urlparse(url.lower())
+        q = parse_qs(p.query)
+        host = p.netloc
+        if "google." in host:
+            return (q.get("q") or [None])[0]
+        if "bing.com" in host:
+            return (q.get("q") or [None])[0]
+        if "duckduckgo.com" in host:
+            return (q.get("q") or [None])[0]
+        if "yahoo.com" in host:
+            return (q.get("p") or [None])[0]
+        if "youtube.com" in host:
+            return (q.get("search_query") or [None])[0]
+        if "yandex." in host:
+            return (q.get("text") or [None])[0]
+    except Exception:
+        pass
+    return None
+
+
+@app.route("/api/active")
+def api_active():
+    """Watcher polls this: GET /api/active?computer=7 -> active session or free."""
+    db = get_db()
+    comp_number = request.args.get("computer", "").strip()
+    if not comp_number:
+        return jsonify({"error": "missing ?computer=<number>"}), 400
+    try:
+        comp_number_int = int(comp_number)
+    except ValueError:
+        return jsonify({"error": "computer must be a number"}), 400
+    row = db.execute("""
+        SELECT s.id as session_id, s.user_name, s.user_class, s.check_in_time,
+               c.number as pc_number, c.label as pc_label
+        FROM sessions s
+        JOIN computers c ON s.computer_id = c.id
+        WHERE c.number = ? AND s.check_out_time IS NULL
+        ORDER BY s.check_in_time DESC LIMIT 1
+    """, (comp_number_int,)).fetchone()
+    if not row:
+        return jsonify({"status": "free", "pc_number": comp_number_int})
+    return jsonify({
+        "status": "active",
+        "session_id": row["session_id"],
+        "user_name": row["user_name"],
+        "user_class": row["user_class"],
+        "check_in_time": row["check_in_time"],
+        "pc_number": row["pc_number"],
+    })
+
+
+@app.route("/api/activity", methods=["POST"])
+def api_activity():
+    """Watcher posts activity. Body JSON: pc_number, app_name, window_title, url."""
+    db = get_db()
+    data = request.get_json(silent=True) or {}
+    try:
+        pc_number = int(data.get("pc_number"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "pc_number required"}), 400
+    app_name = (data.get("app_name") or "")[:200]
+    window_title = (data.get("window_title") or "")[:500]
+    url = (data.get("url") or "")[:2000]
+    if not app_name and not window_title and not url:
+        return jsonify({"error": "empty activity"}), 400
+
+    sess = db.execute("""
+        SELECT s.id, s.user_name FROM sessions s
+        JOIN computers c ON s.computer_id = c.id
+        WHERE c.number = ? AND s.check_out_time IS NULL
+        ORDER BY s.check_in_time DESC LIMIT 1
+    """, (pc_number,)).fetchone()
+    if not sess:
+        return jsonify({"status": "ignored", "reason": "no active session on this PC"}), 200
+
+    search_query = extract_search_query(url)
+    now = datetime.now().isoformat()
+    db.execute("""
+        INSERT INTO activity (session_id, pc_number, user_name, app_name, window_title, url, search_query, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """, (sess["id"], pc_number, sess["user_name"], app_name, window_title, url or None, search_query, now))
+    db.commit()
+    return jsonify({"status": "ok", "session_id": sess["id"]})
+
+
+@app.route("/admin/activity")
+@admin_required
+def admin_activity():
+    db = get_db()
+    session_filter = request.args.get("session_id", "")
+    pc_filter = request.args.get("pc", "")
+    search = request.args.get("search", "")
+    query = """
+        SELECT a.id, a.session_id, a.pc_number, a.user_name, a.app_name,
+               a.window_title, a.url, a.search_query, a.created_at
+        FROM activity a WHERE 1=1
+    """
+    params = []
+    if session_filter:
+        query += " AND a.session_id = ?"
+        params.append(session_filter)
+    if pc_filter:
+        query += " AND a.pc_number = ?"
+        params.append(pc_filter)
+    if search:
+        query += " AND (a.window_title LIKE ? OR a.url LIKE ? OR a.search_query LIKE ? OR a.user_name LIKE ?)"
+        params.extend([f"%{search}%"] * 4)
+    query += " ORDER BY a.created_at DESC LIMIT 500"
+    rows = db.execute(query, params).fetchall()
+    return render_template(
+        "activity.html", rows=rows,
+        session_filter=session_filter, pc_filter=pc_filter, search=search,
+    )
 
 
 @app.route("/admin/login", methods=["GET", "POST"])
