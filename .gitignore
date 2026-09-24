@@ -6,6 +6,8 @@ logbook.db-shm
 # Generated exports
 export.xlsx
 report.pdf
+ranking.xlsx
+ranking.pdf
 
 # Python
 __pycache__/
