@@ -22,19 +22,37 @@
 
 <div class="grid-2">
     <div class="card">
-        <div class="card-header">Computer Management</div>
+        <div class="card-header">
+            Computer Management
+            <input type="search" id="comp-search" class="form-control" placeholder="Filter PCs..."
+                   style="margin-left:auto;max-width:200px;padding:8px 12px;font-size:0.9rem" oninput="filterComputers(this.value)">
+        </div>
         <div class="table-wrapper">
-            <table>
+            <table id="comp-table">
                 <thead>
-                    <tr><th>#</th><th>Label</th><th>Status</th><th>Actions</th></tr>
+                    <tr><th style="width:64px">PC</th><th>Label</th><th>Status</th><th>In Use By</th><th style="text-align:right">Actions</th></tr>
                 </thead>
                 <tbody>
                     {% for comp in computers %}
-                    <tr>
-                        <td>{{ comp.number }}</td>
+                    <tr data-search="pc {{ comp.number }} {{ comp.label|lower }} {{ comp.status }} {{ (comp.occupant or '')|lower }}">
+                        <td><span class="id-badge">PC {{ comp.number }}</span></td>
                         <td>{{ comp.label }}</td>
                         <td><span class="status-badge status-{{ comp.status }}">{{ comp.status }}</span></td>
+                        <td>{% if comp.occupant %}<strong>{{ comp.occupant }}</strong> <span class="session-meta">since {{ comp.occupant_since[11:16] }}</span>{% else %}<span class="session-meta">—</span>{% endif %}</td>
                         <td>
+                            <div class="table-actions" style="justify-content:flex-end">
+                            {% if comp.occupant %}
+                            <form method="POST" action="{{ url_for('checkout', session_id=comp.occupant_session) }}" style="display:inline"
+                                  onsubmit="return confirm('Check out {{ comp.occupant }} from PC {{ comp.number }}?')">
+                                <button type="submit" class="btn btn-warning btn-sm">Check Out</button>
+                            </form>
+                            <form method="POST" action="{{ url_for('admin_command') }}" style="display:inline"
+                                  onsubmit="return confirm('Close all browser tabs on PC {{ comp.number }} ({{ comp.occupant }})?')">
+                                <input type="hidden" name="pc_number" value="{{ comp.number }}">
+                                <input type="hidden" name="action" value="close_browser">
+                                <button type="submit" class="btn btn-danger btn-sm">Close Tabs</button>
+                            </form>
+                            {% endif %}
                             {% if comp.status != 'free' %}
                             <form method="POST" action="{{ url_for('set_computer_status', comp_id=comp.id) }}" style="display:inline">
                                 <input type="hidden" name="status" value="free">
@@ -51,6 +69,7 @@
                                   onsubmit="return confirm('Remove this computer?')">
                                 <button type="submit" class="btn btn-danger btn-sm">X</button>
                             </form>
+                            </div>
                         </td>
                     </tr>
                     {% endfor %}
@@ -75,19 +94,57 @@
             <div class="card-header">Configuration</div>
             <form method="POST" action="{{ url_for('update_config') }}">
                 <div class="form-group">
-                    <label>Idle Auto-Logout (minutes)</label>
+                    <label>Idle Auto-Logout (minutes, no watcher)</label>
                     <input type="number" name="idle_timeout" class="form-control" value="{{ idle_timeout }}" min="5" max="480">
+                </div>
+                <div class="form-group">
+                    <label>No-Signal Checkout (minutes, PC asleep/off)</label>
+                    <input type="number" name="signal_timeout" class="form-control" value="{{ signal_timeout }}" min="2" max="60">
                 </div>
                 <button type="submit" class="btn btn-primary">Save</button>
             </form>
         </div>
 
         <div class="card">
+            <div class="card-header">Announcements</div>
+            <form method="POST" action="{{ url_for('add_announcement') }}">
+                <div class="form-group">
+                    <input type="text" name="message" class="form-control" placeholder="Notice for check-in page..." maxlength="500" required>
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm">Post</button>
+            </form>
+            {% for a in announcements %}
+            <div class="active-session" style="margin-top:8px">
+                <div class="session-meta" style="flex:1">{% if not a.active %}<s>{% endif %}{{ a.message }}{% if not a.active %}</s> (hidden){% endif %}</div>
+                <div class="table-actions">
+                    <form method="POST" action="{{ url_for('toggle_announcement', ann_id=a.id) }}" style="display:inline">
+                        <button type="submit" class="btn btn-warning btn-sm">{% if a.active %}Hide{% else %}Show{% endif %}</button>
+                    </form>
+                    <form method="POST" action="{{ url_for('delete_announcement', ann_id=a.id) }}" style="display:inline">
+                        <button type="submit" class="btn btn-danger btn-sm">X</button>
+                    </form>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+
+        <div class="card">
             <div class="card-header">Quick Links</div>
+            <a href="{{ url_for('admin_dashboard') }}" class="btn btn-outline" style="width:100%;margin-bottom:8px">Live Dashboard</a>
+            <a href="{{ url_for('admin_ranking') }}" class="btn btn-outline" style="width:100%;margin-bottom:8px">Student of the Month</a>
             <a href="{{ url_for('admin_activity') }}" class="btn btn-outline" style="width:100%;margin-bottom:8px">View Session Activity</a>
             <a href="{{ url_for('history') }}" class="btn btn-outline" style="width:100%;margin-bottom:8px">View Full History</a>
             <a href="{{ url_for('reports') }}" class="btn btn-outline" style="width:100%;margin-bottom:8px">View Reports</a>
         </div>
     </div>
 </div>
+{% endblock %}
+
+{% block scripts %}
+function filterComputers(q) {
+    q = q.trim().toLowerCase();
+    document.querySelectorAll('#comp-table tbody tr').forEach(tr => {
+        tr.style.display = (!q || tr.dataset.search.includes(q)) ? '' : 'none';
+    });
+}
 {% endblock %}

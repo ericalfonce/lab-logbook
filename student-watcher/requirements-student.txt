@@ -1,0 +1,8 @@
+# Student PC requirements — nothing to pip install.
+# The watcher is stdlib-only (no extra packages).
+#
+# Each student PC needs:
+#   1. Windows 10/11
+#   2. Python 3.9+  (setup-student.bat installs it via winget if missing)
+#   3. Same LAN as the server (can reach http://ICT:5000/)
+#   4. watcher.py + watcher-config.txt (setup-student.bat installs both + autostart)

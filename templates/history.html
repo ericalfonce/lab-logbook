@@ -43,6 +43,7 @@
         <table>
             <thead>
                 <tr>
+                    <th>#</th>
                     <th>Name</th>
                     <th>Class / Staff</th>
                     <th>Computer</th>
@@ -57,6 +58,7 @@
             <tbody>
                 {% for s in sessions %}
                 <tr {% if not s.check_out_time %}class="active-row"{% endif %}>
+                    <td><a class="id-badge" href="{{ url_for('admin_activity') }}?session_id={{ s.id }}">{{ s.id }}</a></td>
                     <td>
                         {% if session.get('admin_logged_in') %}
                         <form method="POST" action="{{ url_for('edit_session', session_id=s.id) }}" style="display:inline">
@@ -87,17 +89,24 @@
                     {% endif %}
                     {% if session.get('admin_logged_in') %}
                     <td>
+                        <div class="table-actions">
+                        {% if not s.check_out_time %}
+                        <form method="POST" action="{{ url_for('checkout', session_id=s.id) }}" style="display:inline">
+                            <button type="submit" class="btn btn-warning btn-sm">Check Out</button>
+                        </form>
+                        {% endif %}
                         <form method="POST" action="{{ url_for('delete_session', session_id=s.id) }}" style="display:inline"
                               onsubmit="return confirm('Delete this log entry?')">
                             <button type="submit" class="btn btn-danger btn-sm">Delete</button>
                         </form>
+                        </div>
                     </td>
                     {% endif %}
                 </tr>
                 {% endfor %}
                 {% if not sessions %}
                 <tr>
-                    <td colspan="7" class="empty-state">No sessions found matching your filters.</td>
+                    <td colspan="8" class="empty-state">No sessions found matching your filters.</td>
                 </tr>
                 {% endif %}
             </tbody>

@@ -1,6 +1,11 @@
-# Copy this folder to each student PC, edit these two lines, done.
-# SERVER_URL must be this PC (server) reachable over LAN.
-SERVER_URL=http://192.168.1.208:5000
+# Copy this folder to each student PC. Edit PC_NUMBER per PC (or run install-student.bat which asks).
+# Watcher tries SERVER_URL (hostname) first, then FALLBACK_URL (IP) automatically.
+# BLOCKED_DOMAINS: social sites closed + logged while a student is checked in.
+SERVER_URL=http://ICT:5000
+FALLBACK_URL=http://192.168.1.46:5000
 PC_NUMBER=7
 ACTIVE_POLL=15
 SEND_INTERVAL=10
+BLOCKED_DOMAINS=facebook.com,instagram.com,tiktok.com,x.com,twitter.com,snapchat.com,whatsapp.com,wa.me,telegram.org,t.me,discord.com,reddit.com,pinterest.com,youtube.com,youtu.be,googlevideo.com,youtube-nocookie.com,ytimg.com,twitch.tv,kick.com,vimeo.com,dailymotion.com,dai.ly,threads.net,messenger.com,tumblr.com
+BLOCK_MESSAGE=Social media is blocked during lab sessions.
+TITLE_KEYWORDS=youtube,youtu.be,tiktok,facebook,instagram,twitter,x.com,snapchat,discord,reddit,whatsapp,telegram,pinterest,twitch,kick,vimeo,dailymotion,threads,messenger,tumblr

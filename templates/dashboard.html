@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}Dashboard - Lab Logbook{% endblock %}
+{% block content %}
+<div class="grid-3" style="margin-bottom:0">
+    <div class="card stat-card">
+        <div class="stat-value">{{ occupied }}</div>
+        <div class="stat-label">Online Now</div>
+    </div>
+    <div class="card stat-card">
+        <div class="stat-value">{{ day_sessions }}</div>
+        <div class="stat-label">Sessions Today</div>
+    </div>
+    <div class="card stat-card">
+        <div class="stat-value">{{ day_blocks }}</div>
+        <div class="stat-label">Blocks Today</div>
+    </div>
+</div>
+
+<div class="grid-3" style="margin-bottom:0">
+    <div class="card stat-card">
+        <div class="stat-value">{{ free }}</div>
+        <div class="stat-label">PCs Free</div>
+    </div>
+    <div class="card stat-card">
+        <div class="stat-value">{{ day_minutes }}</div>
+        <div class="stat-label">Minutes Today</div>
+    </div>
+    <div class="card stat-card">
+        <div class="stat-value">{{ day_users }}</div>
+        <div class="stat-label">Users Today</div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header">Live Sessions (watcher last seen)</div>
+    <div class="table-wrapper">
+        <table>
+            <thead><tr><th>User</th><th>PC</th><th>Last Signal</th><th>Health</th></tr></thead>
+            <tbody>
+                {% for s in live %}
+                <tr>
+                    <td><strong>{{ s.user_name }}</strong></td>
+                    <td>PC {{ s.pc }}</td>
+                    <td>{{ (s.last_seen or '')[:19].replace('T', ' ') or 'no signal yet' }}</td>
+                    <td>
+                        {% if not s.last_seen %}
+                        <span class="status-badge status-maintenance">silent</span>
+                        {% else %}
+                        <span class="status-badge status-free">reporting</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+                {% if not live %}
+                <tr><td colspan="4" class="empty-state">Nobody checked in.</td></tr>
+                {% endif %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header">Recent Blocks</div>
+    <div class="table-wrapper">
+        <table>
+            <thead><tr><th>Time</th><th>User</th><th>PC</th><th>Blocked</th></tr></thead>
+            <tbody>
+                {% for b in recent_blocks %}
+                <tr class="blocked-row">
+                    <td style="white-space:nowrap">{{ b.created_at[:19].replace('T', ' ') }}</td>
+                    <td>{{ b.user_name }}</td>
+                    <td>PC {{ b.pc_number }}</td>
+                    <td>{{ b.window_title or b.url }}</td>
+                </tr>
+                {% endfor %}
+                {% if not recent_blocks %}
+                <tr><td colspan="4" class="empty-state">No blocks today. Clean lab.</td></tr>
+                {% endif %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

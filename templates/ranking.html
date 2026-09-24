@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Student of the Month - Lab Logbook{% endblock %}
+{% block content %}
+<div class="card">
+    <div class="card-header">
+        Student of the Month
+        <form method="GET" action="{{ url_for('admin_ranking') }}" style="margin-left:auto;display:flex;gap:8px;align-items:center">
+            <input type="month" name="month" class="form-control" value="{{ month }}" style="padding:8px 12px;font-size:0.9rem">
+            <button type="submit" class="btn btn-primary btn-sm">Go</button>
+        </form>
+    </div>
+    <p style="color:var(--text-muted);margin-bottom:12px">
+        Responsible use score for {{ month }}: +10 per session, +1 per 10 minutes,
+        +5 per active day, <strong>&minus;50 per social-media violation</strong>.
+    </p>
+
+    <div style="margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap">
+        <a href="{{ url_for('export_ranking_excel', month=month) }}" class="btn btn-success btn-sm">Export Excel</a>
+        <a href="{{ url_for('export_ranking_pdf', month=month) }}" class="btn btn-danger btn-sm">Export PDF</a>
+    </div>
+
+    {% if ranking %}
+    <div class="podium">
+        {% for r in ranking[:3] %}
+        <div class="podium-card rank-{{ loop.index }}">
+            <div class="podium-medal">{% if loop.index == 1 %}&#129351;{% elif loop.index == 2 %}&#129352;{% else %}&#129353;{% endif %}</div>
+            <div class="podium-name">{{ r.name }}</div>
+            <div class="session-meta">{{ r.class }}</div>
+            <div class="podium-score">{{ r.score }} pts</div>
+        </div>
+        {% endfor %}
+    </div>
+
+    <div class="table-wrapper">
+        <table>
+            <thead>
+                <tr><th style="width:64px">Rank</th><th>Student</th><th>Class</th><th>Sessions</th><th>Hours</th><th>Days</th><th>Violations</th><th>Score</th></tr>
+            </thead>
+            <tbody>
+                {% for r in ranking %}
+                <tr {% if loop.index == 1 %}class="active-row"{% endif %}>
+                    <td><strong>{{ loop.index }}</strong></td>
+                    <td><a class="id-badge" href="{{ url_for('admin_activity') }}?search={{ r.name }}">{{ r.name }}</a></td>
+                    <td>{{ r.class }}</td>
+                    <td>{{ r.sessions }}</td>
+                    <td>{{ r.hours }}</td>
+                    <td>{{ r.days }}</td>
+                    <td>{% if r.violations %}<span class="blocked-badge">{{ r.violations }}</span>{% else %}0{% endif %}</td>
+                    <td><strong>{{ r.score }}</strong></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="empty-state">
+        <div class="empty-state-icon">&#127942;</div>
+        <div>No sessions in {{ month }} yet.</div>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

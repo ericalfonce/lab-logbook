@@ -1,6 +1,21 @@
 {% extends "base.html" %}
 {% block title %}Activity - Lab Logbook{% endblock %}
 {% block content %}
+{% if groups %}
+<div class="card">
+    <div class="card-header">By User ({{ groups|length }}) — click a user for their activities</div>
+    <div class="user-grid">
+        {% for g in groups %}
+        <a class="user-card {% if g.blocked %}has-blocked{% endif %}" href="{{ url_for('admin_activity') }}?search={{ g.user_name }}">
+            <div class="user-card-name">{{ g.user_name }}</div>
+            <div class="user-card-meta">{{ g.events }} events &middot; {{ g.sessions }} sessions</div>
+            <div class="user-card-meta">Last: {{ g.last_seen[:16].replace('T', ' ') }}</div>
+            {% if g.blocked %}<span class="blocked-badge">{{ g.blocked }} blocked</span>{% endif %}
+        </a>
+        {% endfor %}
+    </div>
+</div>
+{% endif %}
 <div class="card">
     <div class="card-header">Session Activity (PC + Browser)</div>
     <p style="color:var(--text-muted);margin-bottom:12px">Only recorded while a student is checked in. Watcher posts active app, window title, URL and search query.</p>
@@ -31,16 +46,16 @@
             </thead>
             <tbody>
                 {% for r in rows %}
-                <tr>
-                    <td>{{ r.created_at[:19].replace('T', ' ') }}</td>
-                    <td>PC {{ r.pc_number }}</td>
-                    <td>{{ r.user_name or '' }} (#{{ r.session_id }})</td>
-                    <td>{{ r.app_name or '' }}</td>
+                <tr {% if r.app_name == 'BLOCKED' %}class="blocked-row"{% endif %}>
+                    <td style="white-space:nowrap">{{ r.created_at[:19].replace('T', ' ') }}</td>
+                    <td style="white-space:nowrap">PC {{ r.pc_number }}</td>
+                    <td style="white-space:nowrap">{{ r.user_name or '' }} <a class="id-badge" href="{{ url_for('admin_activity') }}?session_id={{ r.session_id }}">#{{ r.session_id }}</a></td>
+                    <td>{% if r.app_name == 'BLOCKED' %}<span class="blocked-badge">BLOCKED</span>{% else %}{{ r.app_name or '' }}{% endif %}</td>
                     <td>
                         {% if r.search_query %}<strong>Search: {{ r.search_query }}</strong><br>{% endif %}
                         {{ r.window_title or '' }}
                     </td>
-                    <td style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{ r.url or '' }}">{{ r.url or '' }}</td>
+                    <td class="url-cell" title="{{ r.url or '' }}">{{ r.url or '' }}</td>
                 </tr>
                 {% endfor %}
                 {% if not rows %}

@@ -1,10 +1,47 @@
 {% extends "base.html" %}
 {% block title %}Check In / Out - Lab Logbook{% endblock %}
 {% block content %}
+{% if announcements %}
+<div class="card notice-card">
+    {% for a in announcements %}
+    <div class="notice">&#128226; {{ a.message }}</div>
+    {% endfor %}
+</div>
+{% endif %}
+{% if auto_count %}
+<div class="flash flash-info">{{ auto_count }} idle session(s) were auto-checked-out.</div>
+{% endif %}
+{% set my_ids = session.get('my_sessions', []) %}
+{% set my_active = active_sessions|selectattr('id', 'in', my_ids)|list %}
+
+{% if my_active %}
+<div class="card my-session-card">
+    <div class="card-header">Your Session</div>
+    {% for sess in my_active %}
+    <div class="active-session mine">
+        <div class="active-session-info">
+            <div>
+                <div class="session-name">{{ sess.user_name }} <span class="mine-badge">YOU</span></div>
+                <div class="session-meta">
+                    {% if sess.user_class %}{{ sess.user_class }} &middot; {% endif %}
+                    PC {{ sess.comp_number }} &middot;
+                    In: {{ sess.check_in_time[11:16] }} &middot;
+                    <span class="live-duration" data-checkin="{{ sess.check_in_time }}"></span>
+                </div>
+            </div>
+        </div>
+        <form method="POST" action="{{ url_for('checkout', session_id=sess.id) }}">
+            <button type="submit" class="btn btn-danger">Check Out</button>
+        </form>
+    </div>
+    {% endfor %}
+</div>
+{% endif %}
+
 <div class="grid-2">
     <div>
         <div class="card">
-            <div class="card-header">Check In</div>
+            <div class="card-header"><span class="step">1</span> Who are you?</div>
             <form method="POST" action="{{ url_for('checkin') }}" id="checkin-form">
                 <div class="form-group">
                     <label>Your Name</label>
@@ -32,11 +69,11 @@
                     </datalist>
                 </div>
 
+                <div class="card-header" style="margin-top:8px"><span class="step">2</span> Pick a free computer</div>
                 <div class="form-group">
-                    <label>Select Computer</label>
                     <div class="comp-grid" id="comp-grid">
                         {% for comp in free_computers %}
-                            <div class="comp-cell free" data-id="{{ comp.id }}" onclick="selectComputer(this)">
+                            <div class="comp-cell free" data-id="{{ comp.id }}" data-number="{{ comp.number }}" onclick="selectComputer(this)">
                                 {{ comp.number }}
                             </div>
                         {% endfor %}
@@ -47,10 +84,11 @@
                         {% endfor %}
                     </div>
                     <input type="hidden" name="computer_id" id="computer-id" required>
+                    <div class="pick-hint" id="pick-hint">Tap a green computer above.</div>
                 </div>
 
                 <button type="submit" class="btn btn-primary btn-lg" id="checkin-btn" disabled>
-                    Check In
+                    <span class="step">3</span> Check In
                 </button>
             </form>
         </div>
@@ -63,14 +101,15 @@
                 <span style="font-size:0.8rem;color:var(--text-muted);font-weight:400;margin-left:auto">
                     {{ active_sessions|length }} online
                 </span>
+                <button type="button" class="btn btn-outline btn-sm" onclick="location.reload()">Refresh</button>
             </div>
 
             {% if active_sessions %}
                 {% for sess in active_sessions %}
-                <div class="active-session ticker">
+                <div class="active-session ticker {% if sess.id in my_ids %}mine{% endif %}">
                     <div class="active-session-info">
                         <div>
-                            <div class="session-name">{{ sess.user_name }}</div>
+                            <div class="session-name">{{ sess.user_name }}{% if sess.id in my_ids %} <span class="mine-badge">YOU</span>{% endif %}</div>
                             <div class="session-meta">
                                 {% if sess.user_class %}{{ sess.user_class }} &middot; {% endif %}
                                 PC {{ sess.comp_number }} &middot;
@@ -79,7 +118,11 @@
                         </div>
                     </div>
                     <form method="POST" action="{{ url_for('checkout', session_id=sess.id) }}">
+                        {% if session.get('admin_logged_in') or sess.id in my_ids %}
                         <button type="submit" class="btn btn-danger btn-sm">Check Out</button>
+                        {% else %}
+                        <span class="session-meta">In use</span>
+                        {% endif %}
                     </form>
                 </div>
                 {% endfor %}
@@ -93,7 +136,7 @@
 
         <div class="card">
             <div class="card-header">Live Status</div>
-            <div class="comp-grid">
+            <div class="comp-grid status-grid">
                 {% for comp in computers %}
                     <div class="comp-cell {{ comp.status }}" title="{{ comp.label }}">
                         {{ comp.number }}
@@ -127,10 +170,11 @@ function setUserType(type) {
 }
 
 function selectComputer(el) {
-    document.querySelectorAll('.comp-cell').forEach(c => c.classList.remove('selected'));
+    document.querySelectorAll('#comp-grid .comp-cell').forEach(c => c.classList.remove('selected'));
     el.classList.add('selected');
     document.getElementById('computer-id').value = el.dataset.id;
     document.getElementById('checkin-btn').disabled = false;
+    document.getElementById('pick-hint').textContent = 'Selected PC ' + el.dataset.number + '. Press Check In.';
 }
 
 document.getElementById('name-input').addEventListener('input', function() {
@@ -147,4 +191,24 @@ document.getElementById('class-input').addEventListener('change', function() {
         localStorage.setItem('lab_class_' + name, this.value);
     }
 });
+
+function updateLiveDurations() {
+    const now = Date.now();
+    document.querySelectorAll('.live-duration').forEach(el => {
+        const ms = now - new Date(el.dataset.checkin).getTime();
+        const mins = Math.max(0, Math.floor(ms / 60000));
+        const h = Math.floor(mins / 60);
+        const m = mins % 60;
+        el.textContent = (h ? h + 'h ' : '') + m + ' min so far';
+    });
+}
+updateLiveDurations();
+setInterval(updateLiveDurations, 30000);
+
+setTimeout(function() {
+    const nameInput = document.getElementById('name-input');
+    if (nameInput && !nameInput.value && !document.getElementById('computer-id').value) {
+        location.reload();
+    }
+}, 90000);
 {% endblock %}

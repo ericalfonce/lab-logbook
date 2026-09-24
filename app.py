@@ -20,9 +20,11 @@ app = Flask(__name__)
 app.secret_key = secrets.token_hex(32)
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logbook.db")
+WATCHER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "student-watcher", "watcher.py")
 
 ADMIN_PASSWORD = os.environ.get("LAB_ADMIN_PASSWORD", "admin123")
 IDLE_TIMEOUT_MINUTES = int(os.environ.get("LAB_IDLE_TIMEOUT", "120"))
+SIGNAL_TIMEOUT_MINUTES = int(os.environ.get("LAB_SIGNAL_TIMEOUT", "5"))
 DEFAULT_NUM_COMPUTERS = int(os.environ.get("LAB_NUM_COMPUTERS", "30"))
 
 
@@ -81,6 +83,21 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_activity_session ON activity(session_id);
         CREATE INDEX IF NOT EXISTS idx_activity_pc ON activity(pc_number);
         CREATE INDEX IF NOT EXISTS idx_activity_time ON activity(created_at);
+        CREATE TABLE IF NOT EXISTS commands (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            pc_number INTEGER NOT NULL,
+            action TEXT NOT NULL,
+            payload TEXT,
+            created_at TEXT NOT NULL,
+            done_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_commands_pc ON commands(pc_number);
+        CREATE TABLE IF NOT EXISTS announcements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            message TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1
+        );
     """)
     count = db.execute("SELECT COUNT(*) FROM computers").fetchone()[0]
     if count == 0:
@@ -102,9 +119,44 @@ def admin_required(f):
     return decorated
 
 
+def do_auto_logout(db):
+    """Check out idle sessions. Returns count.
+    - Sessions WITH watcher signal: checked out when no signal for
+      SIGNAL_TIMEOUT_MINUTES (PC asleep, off, crashed, or watcher killed).
+    - Sessions WITHOUT any signal (no watcher): old check_in-based idle rule.
+    """
+    now = datetime.now()
+    signal_cutoff = (now - timedelta(minutes=SIGNAL_TIMEOUT_MINUTES)).isoformat()
+    idle_cutoff = (now - timedelta(minutes=IDLE_TIMEOUT_MINUTES)).isoformat()
+    stale = db.execute("""
+        SELECT s.id, s.computer_id, s.check_in_time
+        FROM sessions s
+        WHERE s.check_out_time IS NULL AND (
+            (SELECT MAX(a.created_at) FROM activity a WHERE a.session_id = s.id) < ?
+            OR ((SELECT COUNT(*) FROM activity a WHERE a.session_id = s.id) = 0
+                AND s.check_in_time < ?)
+        )
+    """, (signal_cutoff, idle_cutoff)).fetchall()
+    for sess in stale:
+        check_in = datetime.fromisoformat(sess["check_in_time"])
+        duration = round((now - check_in).total_seconds() / 60, 1)
+        db.execute(
+            "UPDATE sessions SET check_out_time = ?, duration_minutes = ? WHERE id = ?",
+            (now.isoformat(), duration, sess["id"]),
+        )
+        db.execute(
+            "UPDATE computers SET status = 'free' WHERE id = ?",
+            (sess["computer_id"],),
+        )
+    if stale:
+        db.commit()
+    return len(stale)
+
+
 @app.route("/")
 def index():
     db = get_db()
+    auto_count = do_auto_logout(db)
     computers = db.execute(
         "SELECT id, number, label, status FROM computers ORDER BY number"
     ).fetchall()
@@ -138,6 +190,10 @@ def index():
         datetime.now() - timedelta(minutes=IDLE_TIMEOUT_MINUTES)
     ).isoformat()
 
+    announcements = db.execute(
+        "SELECT message FROM announcements WHERE active = 1 ORDER BY id DESC LIMIT 3"
+    ).fetchall()
+
     return render_template(
         "index.html",
         computers=computers,
@@ -145,6 +201,8 @@ def index():
         active_sessions=active_sessions,
         class_suggestions=all_classes,
         auto_logout_threshold=auto_logout_threshold,
+        announcements=announcements,
+        auto_count=auto_count,
     )
 
 
@@ -167,7 +225,7 @@ def checkin():
         return redirect(url_for("index"))
 
     already_checked_in = db.execute(
-        "SELECT id FROM sessions WHERE user_name = ? AND check_out_time IS NULL",
+        "SELECT id FROM sessions WHERE TRIM(LOWER(user_name)) = TRIM(LOWER(?)) AND check_out_time IS NULL",
         (user_name,),
     ).fetchone()
     if already_checked_in:
@@ -175,7 +233,7 @@ def checkin():
         return redirect(url_for("index"))
 
     now = datetime.now().isoformat()
-    db.execute(
+    cur = db.execute(
         "INSERT INTO sessions (user_name, user_class, computer_id, check_in_time) VALUES (?, ?, ?, ?)",
         (user_name, user_class, computer_id, now),
     )
@@ -184,12 +242,22 @@ def checkin():
     )
     db.commit()
 
+    # Ownership: only this browser (or admin) may check this session out.
+    mine = session.get("my_sessions", [])
+    mine.append(cur.lastrowid)
+    session["my_sessions"] = mine
+
     flash(f"Checked in! Welcome, {user_name}.", "success")
     return redirect(url_for("index"))
 
 
 @app.route("/checkout/<int:session_id>", methods=["POST"])
 def checkout(session_id):
+    # Only the session owner (same browser) or admin may check out.
+    if not session.get("admin_logged_in") and session_id not in session.get("my_sessions", []):
+        flash("You can only check out your own session. Ask admin for help.", "error")
+        return redirect(url_for("index"))
+
     db = get_db()
     sess = db.execute(
         "SELECT * FROM sessions WHERE id = ? AND check_out_time IS NULL",
@@ -213,6 +281,9 @@ def checkout(session_id):
     )
     db.commit()
 
+    mine = [i for i in session.get("my_sessions", []) if i != session_id]
+    session["my_sessions"] = mine
+
     flash(f"Checked out. Duration: {duration:.0f} minutes.", "success")
     return redirect(url_for("index"))
 
@@ -220,31 +291,7 @@ def checkout(session_id):
 @app.route("/auto-logout", methods=["POST"])
 def auto_logout():
     db = get_db()
-    threshold = (
-        datetime.now() - timedelta(minutes=IDLE_TIMEOUT_MINUTES)
-    ).isoformat()
-
-    stale = db.execute(
-        "SELECT id, computer_id, check_in_time FROM sessions WHERE check_out_time IS NULL AND check_in_time < ?",
-        (threshold,),
-    ).fetchall()
-
-    now = datetime.now()
-    count = 0
-    for sess in stale:
-        check_in = datetime.fromisoformat(sess["check_in_time"])
-        duration = round((now - check_in).total_seconds() / 60, 1)
-        db.execute(
-            "UPDATE sessions SET check_out_time = ?, duration_minutes = ? WHERE id = ?",
-            (now.isoformat(), duration, sess["id"]),
-        )
-        db.execute(
-            "UPDATE computers SET status = 'free' WHERE id = ?",
-            (sess["computer_id"],),
-        )
-        count += 1
-    db.commit()
-
+    count = do_auto_logout(db)
     if count:
         flash(f"Auto-logged out {count} idle session(s).", "info")
     return redirect(url_for("index"))
@@ -494,6 +541,7 @@ def extract_search_query(url):
 def api_active():
     """Watcher polls this: GET /api/active?computer=7 -> active session or free."""
     db = get_db()
+    do_auto_logout(db)
     comp_number = request.args.get("computer", "").strip()
     if not comp_number:
         return jsonify({"error": "missing ?computer=<number>"}), 400
@@ -537,7 +585,7 @@ def api_activity():
         return jsonify({"error": "empty activity"}), 400
 
     sess = db.execute("""
-        SELECT s.id, s.user_name FROM sessions s
+        SELECT s.id, s.user_name, s.computer_id, s.check_in_time FROM sessions s
         JOIN computers c ON s.computer_id = c.id
         WHERE c.number = ? AND s.check_out_time IS NULL
         ORDER BY s.check_in_time DESC LIMIT 1
@@ -552,7 +600,102 @@ def api_activity():
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     """, (sess["id"], pc_number, sess["user_name"], app_name, window_title, url or None, search_query, now))
     db.commit()
+    if app_name == "BLOCKED":
+        # Social-media violation: check the student out immediately.
+        now_dt = datetime.now()
+        check_in = datetime.fromisoformat(sess["check_in_time"])
+        duration = round((now_dt - check_in).total_seconds() / 60, 1)
+        db.execute(
+            "UPDATE sessions SET check_out_time = ?, duration_minutes = ? WHERE id = ?",
+            (now_dt.isoformat(), duration, sess["id"]),
+        )
+        db.execute("UPDATE computers SET status = 'free' WHERE id = ?", (sess["computer_id"],))
+        db.commit()
     return jsonify({"status": "ok", "session_id": sess["id"]})
+
+
+@app.route("/api/watcher/hash")
+def api_watcher_hash():
+    """Watcher self-update check: returns sha256 of server's watcher.py."""
+    try:
+        with open(WATCHER_PATH, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        return jsonify({"sha256": digest})
+    except OSError:
+        return jsonify({"error": "watcher not found"}), 404
+
+
+@app.route("/api/watcher/download")
+def api_watcher_download():
+    """Watcher self-update payload."""
+    return send_file(WATCHER_PATH, as_attachment=False, download_name="watcher.py")
+
+
+@app.route("/api/commands")
+def api_commands():
+    """Watcher polls: GET /api/commands?computer=7 -> pending commands."""
+    db = get_db()
+    try:
+        pc_number = int(request.args.get("computer", 0))
+    except (TypeError, ValueError):
+        return jsonify({"error": "computer must be a number"}), 400
+    cutoff = (datetime.now() - timedelta(minutes=60)).isoformat()
+    rows = db.execute(
+        "SELECT id, action, payload FROM commands WHERE pc_number = ? AND done_at IS NULL AND created_at > ? ORDER BY id"
+    , (pc_number, cutoff)).fetchall()
+    return jsonify({"commands": [dict(r) for r in rows]})
+
+
+@app.route("/api/commands/<int:cmd_id>/done", methods=["POST"])
+def api_command_done(cmd_id):
+    db = get_db()
+    db.execute("UPDATE commands SET done_at = ? WHERE id = ?",
+               (datetime.now().isoformat(), cmd_id))
+    db.commit()
+    return jsonify({"status": "ok"})
+
+
+@app.route("/admin/command", methods=["POST"])
+@admin_required
+def admin_command():
+    db = get_db()
+    try:
+        pc_number = int(request.form.get("pc_number", 0))
+    except (TypeError, ValueError):
+        flash("Invalid PC number.", "error")
+        return redirect(url_for("admin"))
+    action = request.form.get("action", "close_browser")
+    if action not in ("close_browser", "message"):
+        flash("Unknown action.", "error")
+        return redirect(url_for("admin"))
+    payload = (request.form.get("message") or "")[:300] if action == "message" else ""
+    db.execute("DELETE FROM commands WHERE pc_number = ? AND action = ? AND done_at IS NULL",
+               (pc_number, action))
+    db.execute(
+        "INSERT INTO commands (pc_number, action, payload, created_at) VALUES (?, ?, ?, ?)",
+        (pc_number, action, payload, datetime.now().isoformat()),
+    )
+    db.commit()
+    flash(f"Command sent to PC {pc_number}.", "success")
+    return redirect(url_for("admin"))
+
+
+@app.route("/admin/ranking")
+@admin_required
+def admin_ranking():
+    """Student of the Month: responsible use = sessions/time/days minus social violations."""
+    from calendar import monthrange
+    month = request.args.get("month", "")
+    today = datetime.now()
+    try:
+        year, mon = map(int, (month or today.strftime("%Y-%m")).split("-"))
+        last_day = monthrange(year, mon)[1]
+    except ValueError:
+        year, mon, last_day = today.year, today.month, monthrange(today.year, today.month)[1]
+    month = f"{year:04d}-{mon:02d}"
+    db = get_db()
+    ranking = _ranking_rows(db, month)
+    return render_template("ranking.html", ranking=ranking, month=month)
 
 
 @app.route("/admin/activity")
@@ -562,6 +705,19 @@ def admin_activity():
     session_filter = request.args.get("session_id", "")
     pc_filter = request.args.get("pc", "")
     search = request.args.get("search", "")
+    groups = []
+    if not session_filter and not pc_filter and not search:
+        groups = db.execute("""
+            SELECT TRIM(LOWER(user_name)) AS key,
+                   MAX(user_name) AS user_name,
+                   COUNT(*) AS events,
+                   SUM(CASE WHEN app_name = 'BLOCKED' THEN 1 ELSE 0 END) AS blocked,
+                   COUNT(DISTINCT session_id) AS sessions,
+                   MAX(created_at) AS last_seen
+            FROM activity
+            GROUP BY key
+            ORDER BY last_seen DESC
+        """).fetchall()
     query = """
         SELECT a.id, a.session_id, a.pc_number, a.user_name, a.app_name,
                a.window_title, a.url, a.search_query, a.created_at
@@ -580,9 +736,171 @@ def admin_activity():
     query += " ORDER BY a.created_at DESC LIMIT 500"
     rows = db.execute(query, params).fetchall()
     return render_template(
-        "activity.html", rows=rows,
+        "activity.html", rows=rows, groups=groups,
         session_filter=session_filter, pc_filter=pc_filter, search=search,
     )
+
+
+@app.route("/admin/announcements", methods=["POST"])
+@admin_required
+def add_announcement():
+    db = get_db()
+    msg = request.form.get("message", "").strip()
+    if msg:
+        db.execute(
+            "INSERT INTO announcements (message, created_at, active) VALUES (?, ?, 1)",
+            (msg[:500], datetime.now().isoformat()),
+        )
+        db.commit()
+        flash("Announcement posted.", "success")
+    return redirect(url_for("admin"))
+
+
+@app.route("/admin/announcement/<int:ann_id>/toggle", methods=["POST"])
+@admin_required
+def toggle_announcement(ann_id):
+    db = get_db()
+    db.execute("UPDATE announcements SET active = 1 - active WHERE id = ?", (ann_id,))
+    db.commit()
+    return redirect(url_for("admin"))
+
+
+@app.route("/admin/announcement/<int:ann_id>/delete", methods=["POST"])
+@admin_required
+def delete_announcement(ann_id):
+    db = get_db()
+    db.execute("DELETE FROM announcements WHERE id = ?", (ann_id,))
+    db.commit()
+    return redirect(url_for("admin"))
+
+
+@app.route("/admin/dashboard")
+@admin_required
+def admin_dashboard():
+    db = get_db()
+    today = datetime.now().date().isoformat()
+    computers = db.execute("SELECT status FROM computers").fetchall()
+    free = sum(1 for c in computers if c["status"] == "free")
+    occupied = sum(1 for c in computers if c["status"] == "occupied")
+    maint = sum(1 for c in computers if c["status"] == "maintenance")
+    day = db.execute("""
+        SELECT COUNT(*) AS n, COALESCE(SUM(duration_minutes), 0) AS mins,
+               COUNT(DISTINCT user_name) AS users
+        FROM sessions WHERE check_in_time >= ?
+    """, (today + "T00:00:00",)).fetchone()
+    blocks = db.execute("""
+        SELECT COUNT(*) FROM activity
+        WHERE app_name = 'BLOCKED' AND created_at >= ?
+    """, (today + "T00:00:00",)).fetchone()[0]
+    live = db.execute("""
+        SELECT s.id, s.user_name, c.number AS pc,
+               MAX(a.created_at) AS last_seen
+        FROM sessions s
+        JOIN computers c ON s.computer_id = c.id
+        LEFT JOIN activity a ON a.session_id = s.id
+        WHERE s.check_out_time IS NULL
+        GROUP BY s.id ORDER BY last_seen
+    """).fetchall()
+    recent_blocks = db.execute("""
+        SELECT user_name, pc_number, window_title, url, created_at
+        FROM activity WHERE app_name = 'BLOCKED'
+        ORDER BY created_at DESC LIMIT 10
+    """).fetchall()
+    return render_template(
+        "dashboard.html", free=free, occupied=occupied, maint=maint,
+        day_sessions=day["n"], day_minutes=round(day["mins"] or 0, 1),
+        day_users=day["users"], day_blocks=blocks,
+        live=live, recent_blocks=recent_blocks,
+        now=datetime.now().isoformat(),
+    )
+
+
+def _ranking_rows(db, month):
+    from calendar import monthrange
+    year, mon = map(int, month.split("-"))
+    last_day = monthrange(year, mon)[1]
+    start, end = f"{month}-01T00:00:00", f"{month}-{last_day:02d}T23:59:59"
+    sessions = db.execute("""
+        SELECT user_name, user_class, check_in_time, duration_minutes
+        FROM sessions WHERE check_in_time >= ? AND check_in_time <= ?
+    """, (start, end)).fetchall()
+    violations = db.execute("""
+        SELECT user_name, COUNT(*) AS n FROM activity
+        WHERE app_name = 'BLOCKED' AND created_at >= ? AND created_at <= ?
+        GROUP BY user_name
+    """, (start, end)).fetchall()
+    viol = {r["user_name"].strip().lower(): r["n"] for r in violations}
+    board = {}
+    spellings = {}
+    for s in sessions:
+        key = (s["user_name"] or "").strip().lower()
+        b = board.setdefault(key, {
+            "class": s["user_class"] or "Staff",
+            "sessions": 0, "minutes": 0.0, "days": set(),
+        })
+        b["sessions"] += 1
+        b["minutes"] += s["duration_minutes"] or 0
+        b["days"].add(s["check_in_time"][:10])
+        spellings.setdefault(key, {})
+        spellings[key][(s["user_name"] or "").strip()] = spellings[key].get((s["user_name"] or "").strip(), 0) + 1
+    ranking = []
+    for key, b in board.items():
+        name = max(spellings[key], key=spellings[key].get)
+        v = viol.get(key, 0)
+        score = b["sessions"] * 10 + b["minutes"] / 10 + len(b["days"]) * 5 - v * 50
+        ranking.append({
+            "name": name, "class": b["class"], "sessions": b["sessions"],
+            "hours": round(b["minutes"] / 60, 1), "days": len(b["days"]),
+            "violations": v, "score": round(max(score, 0), 1),
+        })
+    ranking.sort(key=lambda r: (-r["score"], -r["days"], r["name"]))
+    return ranking
+
+
+@app.route("/export/ranking/excel")
+@admin_required
+def export_ranking_excel():
+    db = get_db()
+    month = request.args.get("month", datetime.now().strftime("%Y-%m"))
+    ranking = _ranking_rows(db, month)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Ranking " + month
+    ws.append(["Rank", "Name", "Class", "Sessions", "Hours", "Days", "Violations", "Score"])
+    for i, r in enumerate(ranking, 1):
+        ws.append([i, r["name"], r["class"], r["sessions"], r["hours"], r["days"], r["violations"], r["score"]])
+    ws.auto_filter.ref = ws.dimensions
+    filepath = os.path.join(app.root_path, "ranking.xlsx")
+    wb.save(filepath)
+    return send_file(filepath, as_attachment=True, download_name=f"ranking_{month}.xlsx")
+
+
+@app.route("/export/ranking/pdf")
+@admin_required
+def export_ranking_pdf():
+    db = get_db()
+    month = request.args.get("month", datetime.now().strftime("%Y-%m"))
+    ranking = _ranking_rows(db, month)
+    filepath = os.path.join(app.root_path, "ranking.pdf")
+    doc = SimpleDocTemplate(filepath, pagesize=landscape(A4))
+    styles = getSampleStyleSheet()
+    elements = [Paragraph(f"Student of the Month - {month}", styles["Title"]), Spacer(1, 10 * mm)]
+    data = [["Rank", "Name", "Class", "Sessions", "Hours", "Days", "Violations", "Score"]]
+    for i, r in enumerate(ranking, 1):
+        data.append([str(i), r["name"], r["class"], str(r["sessions"]),
+                     str(r["hours"]), str(r["days"]), str(r["violations"]), str(r["score"])])
+    table = Table(data, repeatRows=1)
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a5f")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTSIZE", (0, 0), (-1, 0), 8),
+        ("FONTSIZE", (0, 1), (-1, -1), 7),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f0f0f0")]),
+    ]))
+    elements.append(table)
+    doc.build(elements)
+    return send_file(filepath, as_attachment=True, download_name=f"ranking_{month}.pdf")
 
 
 @app.route("/admin/login", methods=["GET", "POST"])
@@ -606,19 +924,30 @@ def admin_logout():
 @admin_required
 def admin():
     db = get_db()
-    computers = db.execute(
-        "SELECT * FROM computers ORDER BY number"
-    ).fetchall()
+    computers = db.execute("""
+        SELECT c.id, c.number, c.label, c.status,
+               s.id AS occupant_session, s.user_name AS occupant,
+               s.check_in_time AS occupant_since
+        FROM computers c
+        LEFT JOIN sessions s ON s.computer_id = c.id AND s.check_out_time IS NULL
+        ORDER BY c.number
+    """).fetchall()
 
     active_count = db.execute(
         "SELECT COUNT(*) FROM sessions WHERE check_out_time IS NULL"
     ).fetchone()[0]
+
+    announcements = db.execute(
+        "SELECT * FROM announcements ORDER BY id DESC LIMIT 10"
+    ).fetchall()
 
     return render_template(
         "admin.html",
         computers=computers,
         active_count=active_count,
         idle_timeout=IDLE_TIMEOUT_MINUTES,
+        signal_timeout=SIGNAL_TIMEOUT_MINUTES,
+        announcements=announcements,
     )
 
 
@@ -658,6 +987,7 @@ def delete_session(session_id):
                 "UPDATE computers SET status = 'free' WHERE id = ?",
                 (sess["computer_id"],),
             )
+        db.execute("DELETE FROM activity WHERE session_id = ?", (session_id,))
         db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         db.commit()
         flash("Log entry deleted.", "success")
@@ -722,14 +1052,19 @@ def delete_computer(comp_id):
 @app.route("/admin/config", methods=["POST"])
 @admin_required
 def update_config():
-    global IDLE_TIMEOUT_MINUTES
-    new_timeout = request.form.get("idle_timeout", IDLE_TIMEOUT_MINUTES)
-    IDLE_TIMEOUT_MINUTES = int(new_timeout)
-    flash(f"Idle timeout set to {IDLE_TIMEOUT_MINUTES} minutes.", "success")
+    global IDLE_TIMEOUT_MINUTES, SIGNAL_TIMEOUT_MINUTES
+    IDLE_TIMEOUT_MINUTES = int(request.form.get("idle_timeout", IDLE_TIMEOUT_MINUTES))
+    SIGNAL_TIMEOUT_MINUTES = max(2, int(request.form.get("signal_timeout", SIGNAL_TIMEOUT_MINUTES)))
+    flash(f"Idle timeout {IDLE_TIMEOUT_MINUTES} min, no-signal checkout {SIGNAL_TIMEOUT_MINUTES} min.", "success")
     return redirect(url_for("admin"))
 
 
 if __name__ == "__main__":
     init_db()
     port = int(os.environ.get("LAB_PORT", "80"))
-    app.run(host="0.0.0.0", port=port, debug=False)
+    try:
+        from waitress import serve
+        print(f"Serving with waitress on 0.0.0.0:{port}")
+        serve(app, host="0.0.0.0", port=port, threads=16)
+    except ImportError:
+        app.run(host="0.0.0.0", port=port, debug=False)
