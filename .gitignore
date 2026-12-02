@@ -15,6 +15,7 @@ __pycache__/
 .venv/
 venv/
 .env
+.lab-secret
 
 # OS / editor
 Thumbs.db

@@ -37,16 +37,26 @@ pip install -r requirements.txt
 python app.py
 ```
 
-Then open http://localhost (defaults to 30 computers; override with `LAB_NUM_COMPUTERS`).
+Then open http://localhost:5000 (defaults to 30 computers; override with `LAB_NUM_COMPUTERS`).
 
 ## Configuration (environment variables)
 
 | Variable                | Default   | Description                          |
 |-------------------------|-----------|--------------------------------------|
 | `LAB_ADMIN_PASSWORD`    | `admin123`| Admin panel password. **Change it.** |
+| `LAB_SECRET_KEY`        | generated | Optional persistent session key. If omitted, a local `.lab-secret` file is created. |
 | `LAB_IDLE_TIMEOUT`      | `120`     | Auto-logout idle minutes             |
+| `LAB_SIGNAL_TIMEOUT`    | `5`       | Minutes without watcher activity before checkout |
 | `LAB_NUM_COMPUTERS`     | `30`      | Computers created on first run       |
-| `LAB_PORT`              | `80`      | Port to listen on                    |
+| `LAB_HOST`              | `127.0.0.1` | Bind address. Use `0.0.0.0` for trusted LAN access. |
+| `LAB_PORT`              | `5000`    | Port to listen on                    |
+
+The Python entry point defaults to the safer local-only address. The Windows
+`start.bat` launcher sets `LAB_HOST=0.0.0.0` because it is intended for the lab
+server. Other computers can then open `http://SERVER-IP:5000`. Choose a strong
+admin password, reserve the server's local IP address, and allow the selected
+port through the Private-network firewall only. Do not forward this port on the
+internet router.
 
 ## Admin access
 
@@ -68,6 +78,17 @@ templates/          # Jinja2 templates (check-in, history, reports, admin, login
 - Flask + SQLite (single-file DB)
 - Jinja2 templates + one self-contained CSS file (no CDN, no frameworks)
 - openpyxl (Excel export) and reportlab (PDF export)
+
+## Tests
+
+Run the built-in regression suite from the project directory:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+GitHub Actions runs the same suite and syntax-checks both Python entry points on
+every push and pull request.
 
 ## License
 

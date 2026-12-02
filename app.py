@@ -17,15 +17,53 @@ from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, 
 from reportlab.lib.styles import getSampleStyleSheet
 
 app = Flask(__name__)
-app.secret_key = secrets.token_hex(32)
+
+
+def _positive_int_env(name, default, minimum=1):
+    """Read a positive integer setting and fail with an actionable message."""
+    raw_value = os.environ.get(name, str(default))
+    try:
+        value = int(raw_value)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be an integer (received {raw_value!r})") from exc
+    if value < minimum:
+        raise RuntimeError(f"{name} must be at least {minimum} (received {value})")
+    return value
+
+
+def _load_secret_key():
+    """Keep browser sessions valid across restarts without shipping a shared key."""
+    configured = os.environ.get("LAB_SECRET_KEY")
+    if configured:
+        return configured
+    secret_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".lab-secret")
+    try:
+        with open(secret_path, "r", encoding="utf-8") as secret_file:
+            saved = secret_file.read().strip()
+        if saved:
+            return saved
+    except FileNotFoundError:
+        pass
+    generated = secrets.token_hex(32)
+    try:
+        with open(secret_path, "x", encoding="utf-8") as secret_file:
+            secret_file.write(generated)
+    except FileExistsError:
+        with open(secret_path, "r", encoding="utf-8") as secret_file:
+            return secret_file.read().strip()
+    return generated
+
+
+app.secret_key = _load_secret_key()
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logbook.db")
 WATCHER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "student-watcher", "watcher.py")
 
 ADMIN_PASSWORD = os.environ.get("LAB_ADMIN_PASSWORD", "admin123")
-IDLE_TIMEOUT_MINUTES = int(os.environ.get("LAB_IDLE_TIMEOUT", "120"))
-SIGNAL_TIMEOUT_MINUTES = int(os.environ.get("LAB_SIGNAL_TIMEOUT", "5"))
-DEFAULT_NUM_COMPUTERS = int(os.environ.get("LAB_NUM_COMPUTERS", "30"))
+IDLE_TIMEOUT_MINUTES = _positive_int_env("LAB_IDLE_TIMEOUT", 120)
+SIGNAL_TIMEOUT_MINUTES = _positive_int_env("LAB_SIGNAL_TIMEOUT", 5, minimum=2)
+DEFAULT_NUM_COMPUTERS = _positive_int_env("LAB_NUM_COMPUTERS", 30)
 
 
 def get_db():
@@ -42,6 +80,14 @@ def close_db(exception):
     db = g.pop("db", None)
     if db is not None:
         db.close()
+
+
+@app.after_request
+def add_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    return response
 
 
 def init_db():
@@ -249,6 +295,16 @@ def checkin():
 
     flash(f"Checked in! Welcome, {user_name}.", "success")
     return redirect(url_for("index"))
+
+
+@app.route("/healthz")
+def healthz():
+    """Small readiness check for startup scripts and LAN monitoring."""
+    try:
+        get_db().execute("SELECT 1").fetchone()
+    except sqlite3.Error:
+        return jsonify({"status": "unhealthy"}), 503
+    return jsonify({"status": "ok"})
 
 
 @app.route("/checkout/<int:session_id>", methods=["POST"])
@@ -1061,10 +1117,11 @@ def update_config():
 
 if __name__ == "__main__":
     init_db()
-    port = int(os.environ.get("LAB_PORT", "80"))
+    host = os.environ.get("LAB_HOST", "127.0.0.1")
+    port = _positive_int_env("LAB_PORT", 5000)
     try:
         from waitress import serve
-        print(f"Serving with waitress on 0.0.0.0:{port}")
-        serve(app, host="0.0.0.0", port=port, threads=16)
+        print(f"Serving with waitress on http://{host}:{port}")
+        serve(app, host=host, port=port, threads=16)
     except ImportError:
-        app.run(host="0.0.0.0", port=port, debug=False)
+        app.run(host=host, port=port, debug=False)
